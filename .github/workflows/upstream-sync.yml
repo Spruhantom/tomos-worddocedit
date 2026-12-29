@@ -14,6 +14,12 @@ concurrency:
   group: wordcraft-upstream-sync
   cancel-in-progress: false
 
+# This is the exact upstream commit from which the current TomOS source tree
+# was imported (documented in README.md). The first sync creates a two-parent
+# history bridge so future upstream merges have a real common ancestor.
+env:
+  WORDCRAFT_IMPORT_BASELINE: ef35d79cb81ea1067de0cf80e6e7cd7b1cf9489c
+
 jobs:
   sync:
     name: Check and prepare upstream update
@@ -39,8 +45,14 @@ jobs:
           git remote add upstream https://github.com/storytold/wordcraft.git
           git fetch --no-tags upstream main
           upstream_sha="$(git rev-parse upstream/main)"
+          git cat-file -e "${WORDCRAFT_IMPORT_BASELINE}^{commit}"
+          if ! git merge-base --is-ancestor "$WORDCRAFT_IMPORT_BASELINE" upstream/main; then
+            echo "::error::The documented WordCraft import baseline is not an ancestor of upstream/main."
+            exit 1
+          fi
           echo "sha=$upstream_sha" >> "$GITHUB_OUTPUT"
           echo "Upstream WordCraft commit: $upstream_sha" >> "$GITHUB_STEP_SUMMARY"
+          echo "Imported baseline: $WORDCRAFT_IMPORT_BASELINE" >> "$GITHUB_STEP_SUMMARY"
 
           if git merge-base --is-ancestor "$upstream_sha" HEAD; then
             echo "has_updates=false" >> "$GITHUB_OUTPUT"
@@ -59,21 +71,45 @@ jobs:
           branch="automation/wordcraft-upstream"
           git switch -C "$branch" main
 
+          # The downstream repository was imported as a source snapshot, so
+          # its Git history does not contain the upstream baseline commit.
+          # Connect the histories without changing the downstream tree.
+          if ! git merge-base HEAD "$WORDCRAFT_IMPORT_BASELINE" >/dev/null; then
+            bridge="$(git commit-tree HEAD^{tree} -p HEAD -p "$WORDCRAFT_IMPORT_BASELINE" -m "chore: connect imported WordCraft upstream history")"
+            git reset --hard "$bridge"
+            {
+              echo "## Connected imported upstream history"
+              echo
+              echo "Created a no-content-change merge commit connecting the documented import baseline."
+              echo "TomOS source files and branding were preserved unchanged in this bridge."
+              echo "Baseline: $WORDCRAFT_IMPORT_BASELINE"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           if ! git merge --no-edit "${{ steps.upstream.outputs.sha }}"; then
+            conflicts="$(git diff --name-only --diff-filter=U || true)"
             git merge --abort || true
             {
               echo "## Upstream sync needs attention"
               echo
               echo "WordCraft has new commits, but Git could not merge them cleanly into TomOS WordDocEdit."
               echo "No changes were pushed and the main branch was left untouched."
-              echo "Resolve the conflict manually, preserving TomOS branding and platform exclusions, then rerun this workflow."
+              echo
+              echo "### Conflicting files"
+              if [ -n "$conflicts" ]; then
+                printf '%s\n' "$conflicts"
+              else
+                echo "Git reported a merge failure without unmerged paths; inspect the job log."
+              fi
+              echo
+              echo "Resolve conflicts while preserving TomOS branding, package identity and platform exclusions, then rerun this workflow."
               echo
               echo "Upstream commit: ${{ steps.upstream.outputs.sha }}"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-          git push --force origin "$branch"
+          git push --force-with-lease origin "$branch"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
       - name: Open or update upstream pull request
@@ -85,17 +121,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          changes="$(git log --oneline --no-merges "HEAD..$UPSTREAM_SHA" 2>/dev/null || true)"
           body="$(cat <<EOF
           This pull request brings the latest changes from [storytold/wordcraft](https://github.com/storytold/wordcraft) into TomOS WordDocEdit.
 
           - Upstream commit: `$UPSTREAM_SHA`
+          - Imported baseline: `$WORDCRAFT_IMPORT_BASELINE`
           - Target: `main`
+          - The history bridge preserves the existing TomOS tree and establishes the upstream ancestry documented in README.md.
           - The update is proposed for review; it is **not merged automatically**.
           - CI and packaging checks will run on this pull request.
           - Review branding, package identifiers, TomOS-specific changes and the supported-platform policy before merging.
 
-          Upstream changes are merged as a Git merge, so overlapping edits that cannot be reconciled safely stop the workflow rather than being overwritten.
+          Upstream changes are merged as a Git merge. Any genuine overlapping conflict stops the workflow and lists the conflicting paths in the Actions summary rather than overwriting them.
           EOF
           )"
 
