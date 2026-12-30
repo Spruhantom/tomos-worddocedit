@@ -65,6 +65,8 @@ jobs:
       - name: Merge upstream into an update branch
         if: steps.upstream.outputs.has_updates == 'true'
         id: merge
+        env:
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -86,7 +88,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-          if ! git merge --no-edit "${{ steps.upstream.outputs.sha }}"; then
+          if ! git merge --no-edit "$UPSTREAM_SHA"; then
             conflicts="$(git diff --name-only --diff-filter=U || true)"
             git merge --abort || true
             {
