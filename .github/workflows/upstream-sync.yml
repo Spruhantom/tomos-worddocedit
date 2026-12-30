@@ -106,7 +106,7 @@ jobs:
               echo
               echo "Resolve conflicts while preserving TomOS branding, package identity and platform exclusions, then rerun this workflow."
               echo
-              echo "Upstream commit: ${{ steps.upstream.outputs.sha }}"
+              echo "Upstream commit: $UPSTREAM_SHA"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
